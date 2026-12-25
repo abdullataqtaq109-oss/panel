@@ -1,102 +1,296 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<title>Panel to English</title><style>
-:root{color-scheme:light dark;--bg:#e8edf6;--card:#fff;--ink:#15213b;--accent:#2745c4;--on:#fff}
-@media(prefers-color-scheme:dark){:root{--bg:#121a2c;--card:#1c2640;--ink:#eef1fa;--accent:#91a8ff;--on:#0d1530}}
-body{margin:0 auto;max-width:720px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
-h1{font:800 2rem/1.1 "Trebuchet MS",sans-serif;background:var(--card);border:3px solid var(--ink);border-radius:50%;padding:28px 16px;text-align:center}
-label{display:block;margin:12px 0}input,select{font:inherit;box-sizing:border-box;width:100%;padding:10px;border:2px solid var(--ink);background:var(--card);color:var(--ink)}
-input[type=file]::file-selector-button{font:inherit;background:var(--accent);color:var(--on);border:0;padding:8px}
-img{width:100%;display:block;margin:8px 0}</style></head><body>
-<h1>Panel to English</h1>
-<label>Original language<select id="lang">
-<option value="jpn_vert ja">Japanese (vertical)</option><option value="jpn ja">Japanese (horizontal)</option>
-<option value="kor ko">Korean</option><option value="chi_sim_vert zh">Chinese (simplified, vertical)</option><option value="chi_tra_vert zh">Chinese (traditional, vertical)</option><option value="chi_sim zh">Chinese (simplified)</option><option value="chi_tra zh">Chinese (traditional)</option></select></label>
-<label>Choose pages or screenshots<input id="files" type="file" accept="image/*" multiple></label>
-<p id="status" role="status">The first run downloads about 100 MB or more, so use Wi-Fi.</p>
-<main id="out"></main>
-<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
-<script type="module">
-const $=id=>document.getElementById(id), say=t=>$('status').textContent=t;
-let shown=[], loaded={};
-async function engines(code,src){
- const key=code+src;
- if(loaded.key!==key){
-  say('Loading language models…');
-  await loaded.ocr?.terminate(); await loaded.tr?.dispose(); loaded={};
-  const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2');
-  const ocr=await Tesseract.createWorker(code);
-  await ocr.setParameters({tessedit_pageseg_mode:code.endsWith('_vert')?'5':'6'});
-  const tr=await pipeline('translation',`Xenova/opus-mt-${src}-en`,{dtype:'q8'});
-  loaded={key,ocr,tr};
- }
- return loaded;
-}
-// Find speech bubbles: light areas of a sensible size with some ink inside
-function bubbles(c,W,H){
- const d=c.getImageData(0,0,W,H).data,N=W*H,light=new Uint8Array(N),seen=new Uint8Array(N),stack=new Int32Array(N),out=[];
- for(let i=0;i<N;i++)light[i]=d[i*4]*.3+d[i*4+1]*.6+d[i*4+2]*.1>200?1:0;
- for(let s=0;s<N;s++){
-  if(!light[s]||seen[s])continue;
-  let n=0,x0=W,y0=H,x1=0,y1=0;const rows=new Map();stack[n++]=s;seen[s]=1;
-  const add=j=>{if(light[j]&&!seen[j]){seen[j]=1;stack[n++]=j}};
-  while(n){const i=stack[--n],x=i%W,y=(i-x)/W;
-   const r=rows.get(y);if(!r)rows.set(y,[x,x]);else{if(x<r[0])r[0]=x;if(x>r[1])r[1]=x}
-   x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
-   if(x)add(i-1);if(x<W-1)add(i+1);if(y)add(i-W);if(y<H-1)add(i+W);
-  }
-  const w=x1-x0+1,h=y1-y0+1;
-  if(w<35||h<50||w>W*.7||h>H*.8)continue;
-  let area=0,ink=0;
-  for(const [y,[a,b]] of rows){area+=b-a+1;for(let x=a;x<=b;x++)if(!light[y*W+x])ink++}
-  if(area/(w*h)>.5&&ink/area>.02&&ink/area<.35)out.push({x0,y0,w,h,rows});
- }
- return out;
-}
-// Copy only the inside of one bubble onto a clean, enlarged white image
-function crop(cv,b){
- const k=document.createElement('canvas'),z=2,m=12;k.width=b.w*z+m*2;k.height=b.h*z+m*2;
- const c=k.getContext('2d');c.fillStyle='#fff';c.fillRect(0,0,k.width,k.height);
- for(const [y,[a,e]] of b.rows)if(e-a>4)c.drawImage(cv,a+2,y,e-a-3,1,m+(a+2-b.x0)*z,m+(y-b.y0)*z,(e-a-3)*z,z);
- return k;
-}
-function paint(c,b,text){
- c.fillStyle='#fff';
- for(const [y,[a,e]] of b.rows)if(e-a>4)c.fillRect(a+2,y,e-a-3,1);
- const W=b.w*.85,H=b.h*.85;let size=28,lines;
- for(;size>=9;size--){
-  c.font=`${size}px "Comic Sans MS",sans-serif`;lines=[''];
-  for(const word of text.split(' ')){const t=(lines.at(-1)+' '+word).trim();
-   if(c.measureText(t).width<=W||!lines.at(-1))lines[lines.length-1]=t;else lines.push(word)}
-  if(lines.length*size*1.15<=H&&lines.every(l=>c.measureText(l).width<=W))break;
- }
- c.textAlign='center';c.textBaseline='middle';c.fillStyle='#000';
- lines.forEach((l,i)=>c.fillText(l,b.x0+b.w/2,b.y0+b.h/2+(i-(lines.length-1)/2)*size*1.15));
-}
-$('files').onchange=async()=>{
- const files=[...$('files').files];if(!files.length)return;
- $('files').disabled=true;shown.forEach(URL.revokeObjectURL);shown=[];$('out').replaceChildren();
- try{
-  const [code,src]=$('lang').value.split(' ');const {ocr,tr}=await engines(code,src);
-  let total=0;
-  for(let i=0;i<files.length;i++){
-   say(`Translating page ${i+1} of ${files.length}…`);
-   const bmp=await createImageBitmap(files[i]),k=Math.min(1,1400/bmp.width,4000/bmp.height);
-   const cv=document.createElement('canvas');cv.width=bmp.width*k;cv.height=bmp.height*k;
-   const c=cv.getContext('2d',{willReadFrequently:true});c.drawImage(bmp,0,0,cv.width,cv.height);
-   let done=0;
-   for(const b of bubbles(c,cv.width,cv.height)){
-    const {data}=await ocr.recognize(crop(cv,b));
-    const text=data.text.replace(/\s+/g,src==='ko'?' ':'').trim();
-    if(data.confidence<40||!/\p{L}/u.test(text))continue;
-    const [r]=await tr(text);paint(c,b,r.translation_text);done++;
-   }
-   total+=done;
-   const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.92));
-   const img=new Image();img.src=URL.createObjectURL(blob);shown.push(img.src);img.alt=`Translated page ${i+1}`;$('out').append(img);
-  }
-  say(total?`Done. ${total} bubbles translated. Press and hold a page to save it.`:'No text was found. Check the language and direction, or try a sharper screenshot.');
- }catch(e){say(`Something failed: ${e.message||e}`)}
- $('files').disabled=false;$('files').value='';
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Panel OCR + Translate (No Gemini)</title>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<style>
+  body { font-family: monospace; margin: 12px; background: #111; color: #eee; }
+  textarea, input, select, button { font-family: monospace; font-size: 14px; margin: 4px 0; }
+  textarea { width: 100%; height: 90px; }
+  .box { border: 1px solid #444; padding: 8px; margin: 8px 0; }
+  canvas { max-width: 100%; border: 1px solid #555; display: block; touch-action: none; }
+</style>
+</head>
+<body>
+  <div>
+    <input type="file" id="files" accept="image/*" multiple />
+    <select id="lang">
+      <option value="jpn_vert">ja (vert)</option>
+      <option value="jpn">ja (horiz)</option>
+      <option value="kor">ko</option>
+      <option value="chi_sim">zh-CN</option>
+      <option value="chi_tra">zh-TW</option>
+    </select>
+    <select id="engine">
+      <option value="mymemory">MyMemory (free, often weak)</option>
+      <option value="libre">LibreTranslate mirror (free, may block CORS)</option>
+      <option value="manual">Manual / Clipboard batch</option>
+    </select>
+    <input type="text" id="libreUrl" value="https://libretranslate.de/translate" size="28" />
+    <button id="toggleDraw">Draw Box: OFF</button>
+    <button id="ocrBtn">OCR Box/Page</button>
+    <button id="transBtn">Translate</button>
+    <button id="exportBtn">Export PNG</button>
+  </div>
+  <div id="log">Idle.</div>
+
+  <div class="box">
+    <canvas id="c"></canvas>
+  </div>
+
+  <div class="box">
+    <div>Source (OCR / paste here):</div>
+    <textarea id="src"></textarea>
+    <div>English (edit / paste here):</div>
+    <textarea id="en"></textarea>
+    <button id="applyBtn">Stamp English onto Last Box</button>
+    <button id="copyPromptBtn">Copy Source Lines</button>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('c');
+const ctx = canvas.getContext('2d');
+
+let img = null;
+let drawMode = false, dragging = false, start = null, rect = null;
+let boxes = []; // {x,y,w,h,src,en,bg}
+let worker = null, workerLang = null;
+
+$('files').onchange = async e => {
+  const f = e.target.files?.[0];
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  const im = new Image();
+  im.onload = () => {
+    img = im;
+    canvas.width = im.naturalWidth;
+    canvas.height = im.naturalHeight;
+    boxes = [];
+    redraw();
+    $('log').textContent = `Loaded ${f.name} (${im.naturalWidth}x${im.naturalHeight}).`;
+  };
+  im.src = url;
 };
-</script></body></html>
+
+$('toggleDraw').onclick = () => {
+  drawMode = !drawMode;
+  $('toggleDraw').textContent = `Draw Box: ${drawMode ? 'ON' : 'OFF'}`;
+};
+
+function pt(e) {
+  const r = canvas.getBoundingClientRect();
+  const t = e.touches?.[0] || e;
+  return {
+    x: (t.clientX - r.left) * (canvas.width / r.width),
+    y: (t.clientY - r.top) * (canvas.height / r.height)
+  };
+}
+
+function down(e) {
+  if (!drawMode || !img) return;
+  e.preventDefault();
+  dragging = true;
+  start = pt(e);
+  rect = null;
+}
+function move(e) {
+  if (!dragging) return;
+  e.preventDefault();
+  const p = pt(e);
+  rect = { x: Math.min(start.x, p.x), y: Math.min(start.y, p.y), w: Math.abs(p.x - start.x), h: Math.abs(p.y - start.y) };
+  redraw();
+}
+function up() {
+  if (!dragging) return;
+  dragging = false;
+  if (rect && rect.w > 12 && rect.h > 12) {
+    boxes.push({ ...rect, src: '', en: '', bg: sampleBg(rect) });
+    runOCR(boxes[boxes.length - 1]);
+  }
+  rect = null;
+  redraw();
+}
+canvas.addEventListener('mousedown', down);
+window.addEventListener('mousemove', move);
+window.addEventListener('mouseup', up);
+canvas.addEventListener('touchstart', down, { passive: false });
+window.addEventListener('touchmove', move, { passive: false });
+window.addEventListener('touchend', up);
+
+function sampleBg(b) {
+  const off = document.createElement('canvas');
+  off.width = canvas.width; off.height = canvas.height;
+  const o = off.getContext('2d');
+  o.drawImage(img, 0, 0);
+  const x = Math.max(0, b.x | 0), y = Math.max(0, b.y | 0);
+  const w = Math.max(1, Math.min(off.width - x, b.w | 0));
+  const h = Math.max(1, Math.min(off.height - y, b.h | 0));
+  const d = o.getImageData(x, y, w, h).data;
+  let r=0,g=0,bl=0,n=0;
+  for (let i=0; i<d.length; i+=16) { r+=d[i]; g+=d[i+1]; bl+=d[i+2]; n++; }
+  return `rgb(${(r/n)|0},${(g/n)|0},${(bl/n)|0})`;
+}
+
+function wrap(text, maxW) {
+  const words = text.trim().split(/\s+/);
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; }
+    else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+
+function redraw() {
+  if (!img) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0);
+  for (const b of boxes) {
+    if (b.en && b.en.trim()) {
+      ctx.fillStyle = b.bg || '#fff';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = '#000';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      let fs = Math.max(14, Math.min(36, Math.floor(Math.sqrt((b.w * b.h) / Math.max(6, b.en.length)))));
+      let lines = [];
+      while (fs >= 11) {
+        ctx.font = `bold ${fs}px sans-serif`;
+        lines = wrap(b.en, b.w * 0.92);
+        if (lines.length * fs * 1.2 <= b.h * 0.92) break;
+        fs--;
+      }
+      const lh = fs * 1.2;
+      const sy = b.y + b.h / 2 - (lines.length * lh) / 2 + lh / 2;
+      lines.forEach((ln, i) => ctx.fillText(ln, b.x + b.w / 2, sy + i * lh, b.w * 0.92));
+    } else {
+      ctx.strokeStyle = '#0ff';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+    }
+  }
+  if (rect) {
+    ctx.strokeStyle = '#ff0';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+  }
+}
+
+async function getWorker(lang) {
+  if (worker && workerLang === lang) return worker;
+  if (worker) await worker.terminate();
+  $('log').textContent = `Loading OCR model ${lang}...`;
+  worker = await Tesseract.createWorker(lang, 1, {
+    logger: m => { if (m.progress != null) $('log').textContent = `${m.status} ${(m.progress*100)|0}%`; }
+  });
+  workerLang = lang;
+  return worker;
+}
+
+async function runOCR(targetBox) {
+  if (!img) return;
+  const lang = $('lang').value;
+  try {
+    const w = await getWorker(lang);
+    const off = document.createElement('canvas');
+    if (targetBox) {
+      off.width = Math.max(1, targetBox.w | 0);
+      off.height = Math.max(1, targetBox.h | 0);
+      off.getContext('2d').drawImage(img, targetBox.x, targetBox.y, targetBox.w, targetBox.h, 0, 0, off.width, off.height);
+    } else {
+      off.width = img.naturalWidth; off.height = img.naturalHeight;
+      off.getContext('2d').drawImage(img, 0, 0);
+    }
+    const { data } = await w.recognize(off);
+    const txt = (data.text || '').replace(/\s+/g, ' ').trim();
+    if (targetBox) targetBox.src = txt;
+    $('src').value = boxes.map((b, i) => `[${i+1}] ${b.src}`).join('\n') || txt;
+    $('log').textContent = `OCR done: ${txt || '(empty)'}`;
+    redraw();
+  } catch (err) {
+    $('log').textContent = `OCR error: ${err.message || err}`;
+  }
+}
+
+$('ocrBtn').onclick = () => {
+  if (!img) return;
+  if (boxes.length) runOCR(boxes[boxes.length - 1]);
+  else runOCR(null);
+};
+
+async function translateText(q, srcLang) {
+  const engine = $('engine').value;
+  const shortSrc = srcLang.startsWith('ja') ? 'ja' : srcLang.startsWith('ko') ? 'ko' : srcLang === 'chi_tra' ? 'zh-TW' : 'zh-CN';
+  if (engine === 'mymemory') {
+    const r = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(q)}&langpair=${shortSrc}|en`);
+    const j = await r.json();
+    const out = j?.responseData?.translatedText;
+    if (!out) throw new Error('Empty MyMemory response');
+    return out;
+  }
+  if (engine === 'libre') {
+    const url = $('libreUrl').value.trim();
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q, source: shortSrc.slice(0,2), target: 'en', format: 'text' })
+    });
+    const j = await r.json();
+    if (!j?.translatedText) throw new Error('Empty LibreTranslate response');
+    return j.translatedText;
+  }
+  throw new Error('Manual mode selected');
+}
+
+$('transBtn').onclick = async () => {
+  const lines = $('src').value.split('\n').map(s => s.replace(/^\[\d+\]\s*/, '').trim()).filter(Boolean);
+  if (!lines.length) { $('log').textContent = 'Nothing in Source to translate.'; return; }
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    $('log').textContent = `Translating ${i+1}/${lines.length}...`;
+    try {
+      const tr = await translateText(lines[i], $('lang').value);
+      out.push(tr);
+      if (boxes[i]) boxes[i].en = tr;
+    } catch (err) {
+      out.push(`[ERR: ${err.message}]`);
+      $('log').textContent = `Translate failed: ${err.message}`;
+    }
+  }
+  $('en').value = out.join('\n');
+  redraw();
+  $('log').textContent = 'Translate pass finished.';
+};
+
+$('applyBtn').onclick = () => {
+  if (!boxes.length) return;
+  const lines = $('en').value.split('\n').map(s => s.trim()).filter(Boolean);
+  boxes.forEach((b, i) => { if (lines[i]) b.en = lines[i]; });
+  redraw();
+};
+
+$('copyPromptBtn').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('src').value);
+    $('log').textContent = 'Copied source lines.';
+  } catch {
+    $('log').textContent = 'Select and copy Source manually.';
+  }
+};
+
+$('exportBtn').onclick = () => {
+  if (!img) return;
+  const a = document.createElement('a');
+  a.download = 'translated.png';
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+};
+</script>
+</body>
+</html>
