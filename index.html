@@ -11,7 +11,7 @@ img{width:100%;display:block;margin:8px 0}</style></head><body>
 <h1>Panel to English</h1>
 <label>Original language<select id="lang">
 <option value="jpn_vert ja">Japanese (vertical)</option><option value="jpn ja">Japanese (horizontal)</option>
-<option value="kor ko">Korean</option><option value="chi_sim zh">Chinese (simplified)</option><option value="chi_tra zh">Chinese (traditional)</option></select></label>
+<option value="kor ko">Korean</option><option value="chi_sim_vert zh">Chinese (simplified, vertical)</option><option value="chi_tra_vert zh">Chinese (traditional, vertical)</option><option value="chi_sim zh">Chinese (simplified)</option><option value="chi_tra zh">Chinese (traditional)</option></select></label>
 <label>Choose pages or screenshots<input id="files" type="file" accept="image/*" multiple></label>
 <p id="status" role="status">The first run downloads about 100 MB or more, so use Wi-Fi.</p>
 <main id="out"></main>
@@ -26,51 +26,76 @@ async function engines(code,src){
   await loaded.ocr?.terminate(); await loaded.tr?.dispose(); loaded={};
   const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2');
   const ocr=await Tesseract.createWorker(code);
-  if(code==='jpn_vert')await ocr.setParameters({tessedit_pageseg_mode:'5'});
-  else await ocr.setParameters({tessedit_pageseg_mode:'11'});
+  await ocr.setParameters({tessedit_pageseg_mode:code.endsWith('_vert')?'5':'6'});
   const tr=await pipeline('translation',`Xenova/opus-mt-${src}-en`,{dtype:'q8'});
   loaded={key,ocr,tr};
  }
  return loaded;
 }
-function paint(c,box,text){
- const x=box.x0,y=box.y0,w=box.x1-x,h=box.y1-y;
- // background colour = most common brightness along the box edge
- const edge=c.getImageData(x,y,w,1).data;let sum=0;
- for(let i=0;i<edge.length;i+=4)sum+=edge[i];
- const dark=sum/(edge.length/4)<110;
- c.fillStyle=dark?'#000':'#fff';c.fillRect(x-2,y-2,w+4,h+4);
- const W=Math.max(w,90);let size=28,rows;
- for(;size>=10;size--){
-  c.font=`${size}px "Comic Sans MS","Comic Neue",sans-serif`;rows=[''];
-  for(const word of text.split(' ')){const t=(rows.at(-1)+' '+word).trim();
-   if(c.measureText(t).width<=W||!rows.at(-1))rows[rows.length-1]=t;else rows.push(word)}
-  if(rows.length*size*1.15<=Math.max(h,40)&&rows.every(r=>c.measureText(r).width<=W))break;
+// Find speech bubbles: light areas of a sensible size with some ink inside
+function bubbles(c,W,H){
+ const d=c.getImageData(0,0,W,H).data,N=W*H,light=new Uint8Array(N),seen=new Uint8Array(N),stack=new Int32Array(N),out=[];
+ for(let i=0;i<N;i++)light[i]=d[i*4]*.3+d[i*4+1]*.6+d[i*4+2]*.1>200?1:0;
+ for(let s=0;s<N;s++){
+  if(!light[s]||seen[s])continue;
+  let n=0,x0=W,y0=H,x1=0,y1=0;const rows=new Map();stack[n++]=s;seen[s]=1;
+  const add=j=>{if(light[j]&&!seen[j]){seen[j]=1;stack[n++]=j}};
+  while(n){const i=stack[--n],x=i%W,y=(i-x)/W;
+   const r=rows.get(y);if(!r)rows.set(y,[x,x]);else{if(x<r[0])r[0]=x;if(x>r[1])r[1]=x}
+   x0=Math.min(x0,x);x1=Math.max(x1,x);y0=Math.min(y0,y);y1=Math.max(y1,y);
+   if(x)add(i-1);if(x<W-1)add(i+1);if(y)add(i-W);if(y<H-1)add(i+W);
+  }
+  const w=x1-x0+1,h=y1-y0+1;
+  if(w<35||h<50||w>W*.7||h>H*.8)continue;
+  let area=0,ink=0;
+  for(const [y,[a,b]] of rows){area+=b-a+1;for(let x=a;x<=b;x++)if(!light[y*W+x])ink++}
+  if(area/(w*h)>.5&&ink/area>.02&&ink/area<.35)out.push({x0,y0,w,h,rows});
  }
- c.textAlign='center';c.textBaseline='middle';c.lineWidth=4;
- c.strokeStyle=dark?'#000':'#fff';c.fillStyle=dark?'#fff':'#000';
- rows.forEach((r,i)=>{const ty=y+h/2+(i-(rows.length-1)/2)*size*1.15;c.strokeText(r,x+w/2,ty);c.fillText(r,x+w/2,ty)});
+ return out;
+}
+// Copy only the inside of one bubble onto a clean, enlarged white image
+function crop(cv,b){
+ const k=document.createElement('canvas'),z=2,m=12;k.width=b.w*z+m*2;k.height=b.h*z+m*2;
+ const c=k.getContext('2d');c.fillStyle='#fff';c.fillRect(0,0,k.width,k.height);
+ for(const [y,[a,e]] of b.rows)if(e-a>4)c.drawImage(cv,a+2,y,e-a-3,1,m+(a+2-b.x0)*z,m+(y-b.y0)*z,(e-a-3)*z,z);
+ return k;
+}
+function paint(c,b,text){
+ c.fillStyle='#fff';
+ for(const [y,[a,e]] of b.rows)if(e-a>4)c.fillRect(a+2,y,e-a-3,1);
+ const W=b.w*.85,H=b.h*.85;let size=28,lines;
+ for(;size>=9;size--){
+  c.font=`${size}px "Comic Sans MS",sans-serif`;lines=[''];
+  for(const word of text.split(' ')){const t=(lines.at(-1)+' '+word).trim();
+   if(c.measureText(t).width<=W||!lines.at(-1))lines[lines.length-1]=t;else lines.push(word)}
+  if(lines.length*size*1.15<=H&&lines.every(l=>c.measureText(l).width<=W))break;
+ }
+ c.textAlign='center';c.textBaseline='middle';c.fillStyle='#000';
+ lines.forEach((l,i)=>c.fillText(l,b.x0+b.w/2,b.y0+b.h/2+(i-(lines.length-1)/2)*size*1.15));
 }
 $('files').onchange=async()=>{
  const files=[...$('files').files];if(!files.length)return;
  $('files').disabled=true;shown.forEach(URL.revokeObjectURL);shown=[];$('out').replaceChildren();
  try{
   const [code,src]=$('lang').value.split(' ');const {ocr,tr}=await engines(code,src);
+  let total=0;
   for(let i=0;i<files.length;i++){
    say(`Translating page ${i+1} of ${files.length}…`);
    const bmp=await createImageBitmap(files[i]),k=Math.min(1,1400/bmp.width,4000/bmp.height);
    const cv=document.createElement('canvas');cv.width=bmp.width*k;cv.height=bmp.height*k;
    const c=cv.getContext('2d',{willReadFrequently:true});c.drawImage(bmp,0,0,cv.width,cv.height);
-   const {data}=await ocr.recognize(cv);
-   for(const p of data.paragraphs){
-    const text=p.text.replace(/\s+/g,src==='ko'?' ':'').trim();
-    if(p.confidence<45||!/\p{L}{2}/u.test(text))continue;
-    const [r]=await tr(text);paint(c,p.bbox,r.translation_text);
+   let done=0;
+   for(const b of bubbles(c,cv.width,cv.height)){
+    const {data}=await ocr.recognize(crop(cv,b));
+    const text=data.text.replace(/\s+/g,src==='ko'?' ':'').trim();
+    if(data.confidence<40||!/\p{L}/u.test(text))continue;
+    const [r]=await tr(text);paint(c,b,r.translation_text);done++;
    }
+   total+=done;
    const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.92));
    const img=new Image();img.src=URL.createObjectURL(blob);shown.push(img.src);img.alt=`Translated page ${i+1}`;$('out').append(img);
   }
-  say('Done. Press and hold a page to save it.');
+  say(total?`Done. ${total} bubbles translated. Press and hold a page to save it.`:'No text was found. Check the language and direction, or try a sharper screenshot.');
  }catch(e){say(`Something failed: ${e.message||e}`)}
  $('files').disabled=false;$('files').value='';
 };
