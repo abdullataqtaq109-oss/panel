@@ -1,0 +1,77 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>Panel to English</title><style>
+:root{color-scheme:light dark;--bg:#e8edf6;--card:#fff;--ink:#15213b;--accent:#2745c4;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#121a2c;--card:#1c2640;--ink:#eef1fa;--accent:#91a8ff;--on:#0d1530}}
+body{margin:0 auto;max-width:720px;padding:16px;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+h1{font:800 2rem/1.1 "Trebuchet MS",sans-serif;background:var(--card);border:3px solid var(--ink);border-radius:50%;padding:28px 16px;text-align:center}
+label{display:block;margin:12px 0}input,select{font:inherit;box-sizing:border-box;width:100%;padding:10px;border:2px solid var(--ink);background:var(--card);color:var(--ink)}
+input[type=file]::file-selector-button{font:inherit;background:var(--accent);color:var(--on);border:0;padding:8px}
+img{width:100%;display:block;margin:8px 0}</style></head><body>
+<h1>Panel to English</h1>
+<label>Original language<select id="lang">
+<option value="jpn_vert ja">Japanese (vertical)</option><option value="jpn ja">Japanese (horizontal)</option>
+<option value="kor ko">Korean</option><option value="chi_sim zh">Chinese (simplified)</option><option value="chi_tra zh">Chinese (traditional)</option></select></label>
+<label>Choose pages or screenshots<input id="files" type="file" accept="image/*" multiple></label>
+<p id="status" role="status">The first run downloads about 100 MB or more, so use Wi-Fi.</p>
+<main id="out"></main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script type="module">
+const $=id=>document.getElementById(id), say=t=>$('status').textContent=t;
+let shown=[], loaded={};
+async function engines(code,src){
+ const key=code+src;
+ if(loaded.key!==key){
+  say('Loading language models…');
+  await loaded.ocr?.terminate(); await loaded.tr?.dispose(); loaded={};
+  const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2');
+  const ocr=await Tesseract.createWorker(code);
+  if(code==='jpn_vert')await ocr.setParameters({tessedit_pageseg_mode:'5'});
+  else await ocr.setParameters({tessedit_pageseg_mode:'11'});
+  const tr=await pipeline('translation',`Xenova/opus-mt-${src}-en`,{dtype:'q8'});
+  loaded={key,ocr,tr};
+ }
+ return loaded;
+}
+function paint(c,box,text){
+ const x=box.x0,y=box.y0,w=box.x1-x,h=box.y1-y;
+ // background colour = most common brightness along the box edge
+ const edge=c.getImageData(x,y,w,1).data;let sum=0;
+ for(let i=0;i<edge.length;i+=4)sum+=edge[i];
+ const dark=sum/(edge.length/4)<110;
+ c.fillStyle=dark?'#000':'#fff';c.fillRect(x-2,y-2,w+4,h+4);
+ const W=Math.max(w,90);let size=28,rows;
+ for(;size>=10;size--){
+  c.font=`${size}px "Comic Sans MS","Comic Neue",sans-serif`;rows=[''];
+  for(const word of text.split(' ')){const t=(rows.at(-1)+' '+word).trim();
+   if(c.measureText(t).width<=W||!rows.at(-1))rows[rows.length-1]=t;else rows.push(word)}
+  if(rows.length*size*1.15<=Math.max(h,40)&&rows.every(r=>c.measureText(r).width<=W))break;
+ }
+ c.textAlign='center';c.textBaseline='middle';c.lineWidth=4;
+ c.strokeStyle=dark?'#000':'#fff';c.fillStyle=dark?'#fff':'#000';
+ rows.forEach((r,i)=>{const ty=y+h/2+(i-(rows.length-1)/2)*size*1.15;c.strokeText(r,x+w/2,ty);c.fillText(r,x+w/2,ty)});
+}
+$('files').onchange=async()=>{
+ const files=[...$('files').files];if(!files.length)return;
+ $('files').disabled=true;shown.forEach(URL.revokeObjectURL);shown=[];$('out').replaceChildren();
+ try{
+  const [code,src]=$('lang').value.split(' ');const {ocr,tr}=await engines(code,src);
+  for(let i=0;i<files.length;i++){
+   say(`Translating page ${i+1} of ${files.length}…`);
+   const bmp=await createImageBitmap(files[i]),k=Math.min(1,1400/bmp.width,4000/bmp.height);
+   const cv=document.createElement('canvas');cv.width=bmp.width*k;cv.height=bmp.height*k;
+   const c=cv.getContext('2d',{willReadFrequently:true});c.drawImage(bmp,0,0,cv.width,cv.height);
+   const {data}=await ocr.recognize(cv);
+   for(const p of data.paragraphs){
+    const text=p.text.replace(/\s+/g,src==='ko'?' ':'').trim();
+    if(p.confidence<45||!/\p{L}{2}/u.test(text))continue;
+    const [r]=await tr(text);paint(c,p.bbox,r.translation_text);
+   }
+   const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',.92));
+   const img=new Image();img.src=URL.createObjectURL(blob);shown.push(img.src);img.alt=`Translated page ${i+1}`;$('out').append(img);
+  }
+  say('Done. Press and hold a page to save it.');
+ }catch(e){say(`Something failed: ${e.message||e}`)}
+ $('files').disabled=false;$('files').value='';
+};
+</script></body></html>
